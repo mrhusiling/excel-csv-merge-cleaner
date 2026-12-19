@@ -1,4 +1,4 @@
-"""Merge multiple messy CSV files, normalize names/dates/currencies, and deduplicate."""
+"""Merge multiple messy CSV files, normalize names/dates/currencies, deduplicate, and export styled Excel."""
 
 from __future__ import annotations
 
@@ -41,7 +41,45 @@ def parse_usd(raw: str) -> float:
     return round(float(cleaned), 2) if cleaned else 0.0
 
 
-def clean_directory(input_dir: Path, output_csv: Path) -> None:
+def export_xlsx(rows: list[dict], summary: dict, out_path: Path) -> None:
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Cleaned Master"
+    ws.append(["Customer", "Email", "Date (ISO)", "Amount (USD)", "Source File"])
+
+    hdr_fill = PatternFill("solid", fgColor="107C41")
+    hdr_font = Font(bold=True, color="FFFFFF")
+    for cell in ws[1]:
+        cell.fill = hdr_fill
+        cell.font = hdr_font
+
+    for r in rows:
+        ws.append([r["customer"], r["email"], r["date"], float(r["amount_usd"]), r["source_file"]])
+        ws.cell(row=ws.max_row, column=4).number_format = "$#,##0.00"
+
+    ws.freeze_panes = "A2"
+    for col in ws.columns:
+        max_len = max(len(str(c.value or "")) for c in col)
+        ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 42)
+
+    audit = wb.create_sheet("Audit Summary")
+    audit.append(["Metric", "Count"])
+    for cell in audit[1]:
+        cell.fill = PatternFill("solid", fgColor="B45309")
+        cell.font = hdr_font
+    for k, v in summary.items():
+        audit.append([k, v])
+    audit.column_dimensions["A"].width = 24
+    audit.column_dimensions["B"].width = 14
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(out_path)
+
+
+def clean_directory(input_dir: Path, output_csv: Path) -> dict:
     files = sorted(p for p in input_dir.glob("*.csv") if p.name != output_csv.name)
     seen: set[tuple[str, str]] = set()
     cleaned_rows: list[dict] = []
@@ -83,7 +121,10 @@ def clean_directory(input_dir: Path, output_csv: Path) -> None:
         writer.writeheader()
         writer.writerows(cleaned_rows)
 
-    print(f"[DONE] Merged {len(files)} files -> {len(cleaned_rows)} clean rows (dropped {dropped} corrupt, {dupes} dupes) -> {output_csv}")
+    summary = {"files_merged": len(files), "clean_rows": len(cleaned_rows), "corrupt_dropped": dropped, "dupes_removed": dupes}
+    export_xlsx(cleaned_rows, summary, output_csv.with_suffix(".xlsx"))
+    print(f"[DONE] Merged {len(files)} files -> {len(cleaned_rows)} clean rows (dropped {dropped} corrupt, {dupes} dupes) -> {output_csv}, .xlsx")
+    return summary
 
 
 def main() -> None:
